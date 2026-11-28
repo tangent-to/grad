@@ -13,6 +13,7 @@
  */
 
 import { asTensor, sameShape, shapeStr, sizeOf } from './tensor.js';
+import { withScratch } from './scratch.js';
 
 /**
  * Marks a Var across copies of this package. Two copies loaded side by side
@@ -102,21 +103,24 @@ export class Var {
     for (const node of order) node.grad = new Float64Array(node.value.data.length);
     this.grad = seed.slice();
 
-    for (let i = order.length - 1; i >= 0; i--) {
-      const node = order[i];
-      if (!node._backward) continue; // leaf
-      const contribs = node._backward(node.grad);
-      for (let k = 0; k < node.parents.length; k++) {
-        const c = contribs[k];
-        if (!c) continue;
-        const g = node.parents[k].grad;
-        if (typeof c === 'function') {
-          c(g);
-          continue;
+    // The ops' backward buffers come from a pool for this sweep (scratch.js).
+    withScratch(new Map(), () => {
+      for (let i = order.length - 1; i >= 0; i--) {
+        const node = order[i];
+        if (!node._backward) continue; // leaf
+        const contribs = node._backward(node.grad);
+        for (let k = 0; k < node.parents.length; k++) {
+          const c = contribs[k];
+          if (!c) continue;
+          const g = node.parents[k].grad;
+          if (typeof c === 'function') {
+            c(g);
+            continue;
+          }
+          for (let j = 0; j < g.length; j++) g[j] += c[j];
         }
-        for (let j = 0; j < g.length; j++) g[j] += c[j];
       }
-    }
+    });
     return this;
   }
 }

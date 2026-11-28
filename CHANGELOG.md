@@ -17,6 +17,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for bit those of 0.4.0, which a test checks against the plain loop,
   zeros, infinities and NaN included. In nn, a GRU or LSTM trains about a
   third faster and predicts about 40% faster.
+- **Compiled plans use about half the memory.** The ops' backward buffers,
+  which live only until the sweep adds them into the parents, come from a
+  pool per plan instead of one set per node. Gradient buffers are made on
+  the first gradient call, so a plan used only for values never has them,
+  and nodes whose gradients are never live at the same time share one.
+  Training a GRU over 400 steps went from 949 to 454 MB, and it trains
+  faster for touching less memory. Gradients are bit for bit the same: a
+  test checks a plan against `valueAndGrad` over repeated calls, and three
+  mutations of the sharing fail it.
 
 ### Fixed
 - A Var from another loaded copy of grad is refused, naming the argument,

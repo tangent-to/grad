@@ -26,6 +26,7 @@ import { Var, foreignVarError, isForeignVar, runWithDeferredForward, topoOrder, 
 import { isTensor, nestedShape, sameShape, shapeStr, sizeOf, toNested, writeNested } from './tensor.js';
 import * as ops from './ops.js';
 import * as linalg from './linalg.js';
+import { withScratch } from './scratch.js';
 
 /**
  * Every op a serialized plan may name, keyed by its exported name. A node's
@@ -417,9 +418,62 @@ function buildPlan(f, x, feed) {
   const order = topoOrder(out);
   for (const nd of order) {
     if (nd.parents.length > 0 && !nd._recompute) return null; // a hand-built node
-    nd.grad = new Float64Array(nd.value.data.length);
   }
-  return { isMap, leaves, inputs, root: out, order, signature: planSignature(x, feed) };
+  return { isMap, leaves, inputs, root: out, order, signature: planSignature(x, feed), sweep: null };
+}
+
+/**
+ * Gradient buffers for a plan's reverse sweep, made on its first gradient
+ * call (a plan that only predicts never has them). A node's gradient is live
+ * from the step of its latest child, which adds the first contribution,
+ * down to its own step, which reads it; nodes whose spans do not overlap
+ * share one buffer. Leaves and the root keep their own, read after the sweep.
+ * Each shared buffer is cleared at the step its node's span opens, where
+ * every buffer used to be cleared before the sweep: the same additions into
+ * the same zeros, so the gradients are bit for bit what they were.
+ * @private
+ */
+function planSweep(plan) {
+  const { order, root } = plan;
+  const count = order.length;
+  const index = new Map(order.map((nd, i) => [nd, i]));
+  const opens = new Int32Array(count).fill(-1);
+  for (let i = 0; i < count; i++) {
+    for (const p of order[i].parents) {
+      const j = index.get(p);
+      if (i > opens[j]) opens[j] = i;
+    }
+  }
+  const own = (nd) => nd.parents.length === 0 || nd === root;
+  const always = [];
+  for (const nd of order) {
+    if (own(nd)) {
+      nd.grad = new Float64Array(nd.value.data.length);
+      always.push(nd.grad);
+    }
+  }
+  const free = new Map();
+  const clearAt = Array.from({ length: count }, () => []);
+  const placed = new Set();
+  for (let i = count - 1; i >= 0; i--) {
+    const nd = order[i];
+    for (const p of nd.parents) {
+      // A parent twice over (mul(x, x)) gets its buffer once.
+      if (own(p) || placed.has(p) || opens[index.get(p)] !== i) continue;
+      placed.add(p);
+      const len = p.value.data.length;
+      p.grad = free.get(len)?.pop() ?? new Float64Array(len);
+      clearAt[i].push(p.grad);
+    }
+    // Released only after this step's contributions are added, so a parent
+    // opened at this step never shares this node's buffer.
+    if (!own(nd)) {
+      const len = nd.grad.length;
+      if (!free.has(len)) free.set(len, []);
+      free.get(len).push(nd.grad);
+    }
+  }
+  return { always, clearAt, scratch: new Map() };
 }
 
 /** Write new parameters and inputs into a plan's leaves and recompute. @private */
@@ -446,23 +500,29 @@ function runPlan(plan, x, feed) {
   replayForward(plan, x, feed);
   requireScalarObjective(root, 'compile');
 
-  for (let i = 0; i < order.length; i++) order[i].grad.fill(0);
+  if (plan.sweep === null) plan.sweep = planSweep(plan);
+  const { always, clearAt, scratch: pool } = plan.sweep;
+  for (let i = 0; i < always.length; i++) always[i].fill(0);
   root.grad[0] = 1;
-  for (let i = order.length - 1; i >= 0; i--) {
-    const nd = order[i];
-    if (nd._backward === null) continue;
-    const contribs = nd._backward(nd.grad);
-    for (let k = 0; k < nd.parents.length; k++) {
-      const c = contribs[k];
-      if (!c) continue;
-      const g = nd.parents[k].grad;
-      if (typeof c === 'function') {
-        c(g);
-        continue;
+  withScratch(pool, () => {
+    for (let i = order.length - 1; i >= 0; i--) {
+      const opening = clearAt[i];
+      for (let k = 0; k < opening.length; k++) opening[k].fill(0);
+      const nd = order[i];
+      if (nd._backward === null) continue;
+      const contribs = nd._backward(nd.grad);
+      for (let k = 0; k < nd.parents.length; k++) {
+        const c = contribs[k];
+        if (!c) continue;
+        const g = nd.parents[k].grad;
+        if (typeof c === 'function') {
+          c(g);
+          continue;
+        }
+        for (let j = 0; j < g.length; j++) g[j] += c[j];
       }
-      for (let j = 0; j < g.length; j++) g[j] += c[j];
     }
-  }
+  });
 
   let gradient;
   if (isMap) {
@@ -707,12 +767,11 @@ export function compileFromJSON(json) {
 
   const root = vars[json.root];
   const order = topoOrder(root);
-  for (const nd of order) nd.grad = new Float64Array(nd.value.data.length);
   const joined = (parts) =>
     parts.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, v]) => `${k}:${v}`).join(',');
   const paramSig = isMap ? joined(sigParts) : sigParts[0][1];
   const signature = inputs === null ? paramSig : `${paramSig}|${joined(inputParts)}`;
-  const plan = { isMap, leaves: isMap ? leaves : single, inputs, root, order, signature };
+  const plan = { isMap, leaves: isMap ? leaves : single, inputs, root, order, signature, sweep: null };
 
   const check = (x, feed) => {
     checkInputs(feed, 'compileFromJSON');

@@ -17,6 +17,7 @@
  */
 
 import { sameShape, shapeStr, sizeOf, zeros } from './tensor.js';
+import { scratch } from './scratch.js';
 import { node, toVar } from './tape.js';
 import { addStrided, copyStrided, simplify, stridesOf } from './strided.js';
 
@@ -149,15 +150,12 @@ function binary(op, fwd, bwd) {
       fwd(out, A, B, sa, sb, n);
     };
 
-    // Allocated once, refilled on every reverse pass. `backward()` accumulates a
-    // node's contributions into its parents before touching the next node, so
-    // there is no window in which these could be read stale.
-    const ga = new Float64Array(n);
-    const gb = new Float64Array(n);
-    const fa = ea ? new Float64Array(a.value.data.length) : null;
-    const fb = eb ? new Float64Array(b.value.data.length) : null;
-    const fold = (g, v, f, walk) => {
-      if (f !== null) {
+    // Scratch, refilled on every reverse pass: the sweep adds a node's
+    // contributions into its parents before touching the next node, so there
+    // is no window in which these could be read stale (see scratch.js).
+    const fold = (g, v, walk, slot) => {
+      if (walk !== null) {
+        const f = scratch(v.value.data.length, slot);
         f.fill(0);
         addStrided(f, g, walk.shape, walk.strides, 0);
         return f;
@@ -165,8 +163,10 @@ function binary(op, fwd, bwd) {
       return v.shape.length === 0 ? unbroadcastScalar(g) : g;
     };
     return node({ data: out, shape: shape.slice() }, [a, b], (g) => {
+      const ga = scratch(n, 0);
+      const gb = scratch(n, 1);
       bwd(g, ga, gb, A, B, out, sa, sb, n);
-      return [fold(ga, a, fa, walkA), fold(gb, b, fb, walkB)];
+      return [fold(ga, a, walkA, 2), fold(gb, b, walkB, 3)];
     }, forward, { op });
   };
 }
@@ -190,8 +190,8 @@ function unary(op, fwd, bwd, args = undefined) {
     const A = a.value.data;
     const out = new Float64Array(n);
     const forward = () => fwd(out, A, n);
-    const ga = new Float64Array(n);
     return node({ data: out, shape: a.shape.slice() }, [a], (g) => {
+      const ga = scratch(n, 0);
       bwd(g, ga, A, out, n);
       return [ga];
     }, forward, args === undefined ? { op } : { op, args });
@@ -521,7 +521,6 @@ function additiveReduce(op, aIn, options, mean) {
   const { outer, len, inner, shape, args } = reduction(op, a, options);
   const A = a.value.data;
   const out = new Float64Array(outer * inner);
-  const ga = new Float64Array(A.length);
   // A mean divides rather than multiplying by 1/len, as 0.3 did, so a
   // whole-tensor mean is bit-for-bit what it was.
   if (inner === 1) {
@@ -534,6 +533,7 @@ function additiveReduce(op, aIn, options, mean) {
       }
     };
     return node({ data: out, shape }, [a], (g) => {
+      const ga = scratch(A.length, 0);
       for (let o = 0, base = 0; o < outer; o++, base += len) ga.fill(mean ? g[o] / len : g[o], base, base + len);
       return [ga];
     }, forward, args === undefined ? { op } : { op, args });
@@ -551,6 +551,7 @@ function additiveReduce(op, aIn, options, mean) {
     if (mean) for (let i = 0; i < out.length; i++) out[i] /= len;
   };
   return node({ data: out, shape }, [a], (g) => {
+    const ga = scratch(A.length, 0);
     for (let o = 0; o < outer; o++) {
       const base = o * len * inner;
       const ob = o * inner;
@@ -637,8 +638,8 @@ export function max(aIn, options) {
       }
     }
   };
-  const ga = new Float64Array(A.length);
   return node({ data: out, shape }, [a], (g) => {
+    const ga = scratch(A.length, 0);
     ga.fill(0);
     for (let j = 0; j < winner.length; j++) ga[winner[j]] = g[j];
     return [ga];
@@ -695,10 +696,6 @@ export function matmul(aIn, bIn) {
   const A = a.value.data;
   const B = b.value.data;
   const out = new Float64Array(blocks * M * n);
-  const ga = new Float64Array(A.length);
-  const gb = new Float64Array(B.length);
-  const Bt = new Float64Array(k * n);
-  const gbt = new Float64Array(k * n);
 
   // The kernels are closures over this node's sizes, not shared functions
   // taking them as arguments: V8 optimizes the inner loops markedly better
@@ -722,7 +719,7 @@ export function matmul(aIn, bIn) {
   // not become NaN. The p loop runs along rows of A and of Ā; B is read
   // through its transpose and B̄ is accumulated transposed, so that loop is
   // contiguous in all four arrays instead of striding by n.
-  const backwardBlock = (g, go, ao, bo) => {
+  const backwardBlock = (g, ga, gb, Bt, gbt, go, ao, bo) => {
     for (let p = 0; p < k; p++) {
       const bp = bo + p * n;
       for (let j = 0; j < n; j++) Bt[j * k + p] = B[bp + j];
@@ -787,7 +784,7 @@ export function matmul(aIn, bIn) {
       }
     }
   };
-  const backwardOne = (g) => {
+  const backwardOne = (g, ga, gb, Bt, gbt) => {
     for (let p = 0; p < k; p++) {
       for (let j = 0; j < n; j++) Bt[j * k + p] = B[p * n + j];
     }
@@ -842,8 +839,13 @@ export function matmul(aIn, bIn) {
 
   const shape = vectorRhs ? [...lead, m] : [...lead, m, n];
   return node({ data: out, shape }, [a, b], (g) => {
-    if (blocks === 1) backwardOne(g);
-    else for (let t = 0; t < blocks; t++) backwardBlock(g, t * M * n, t * M * k, batched ? t * k * n : 0);
+    // Scratch (see scratch.js): the products' adjoints and the transposes.
+    const ga = scratch(A.length, 0);
+    const gb = scratch(B.length, 1);
+    const Bt = scratch(k * n, 2);
+    const gbt = scratch(k * n, 3);
+    if (blocks === 1) backwardOne(g, ga, gb, Bt, gbt);
+    else for (let t = 0; t < blocks; t++) backwardBlock(g, ga, gb, Bt, gbt, t * M * n, t * M * k, batched ? t * k * n : 0);
     return [ga, gb];
   }, forward, { op: 'matmul' });
 }
@@ -867,9 +869,9 @@ export function dot(uIn, vIn) {
     for (let i = 0; i < n; i++) s += u.value.data[i] * v.value.data[i];
     out[0] = s;
   };
-  const gu = new Float64Array(n);
-  const gv = new Float64Array(n);
   return node({ data: out, shape: [] }, [u, v], (g) => {
+    const gu = scratch(n, 0);
+    const gv = scratch(n, 1);
     for (let i = 0; i < n; i++) {
       gu[i] = g[0] * v.value.data[i];
       gv[i] = g[0] * u.value.data[i];
@@ -924,8 +926,10 @@ export function diagPart(aIn) {
   const forward = () => {
     for (let i = 0; i < n; i++) out[i] = a.value.data[i * n + i];
   };
-  const ga = new Float64Array(n * n);
   return node({ data: out, shape: [n] }, [a], (g) => {
+    // Scratch holds another node's values: clear the off-diagonal.
+    const ga = scratch(n * n, 0);
+    ga.fill(0);
     for (let i = 0; i < n; i++) ga[i * n + i] = g[i];
     return [ga];
   }, forward, { op: 'diagPart' });
@@ -1010,7 +1014,7 @@ export function reshape(aIn, shape) {
   }
   const out = new Float64Array(a.value.data.length);
   const forward = () => out.set(a.value.data);
-  return node({ data: out, shape: shape.slice() }, [a], (g) => [g.slice()], forward, { op: 'reshape', args: [shape.slice()] });
+  return node({ data: out, shape: shape.slice() }, [a], (g) => [g], forward, { op: 'reshape', args: [shape.slice()] });
 }
 
 /**
@@ -1099,7 +1103,7 @@ export function concat(parts, options = {}) {
     const contribs = [];
     let o = 0;
     for (const len of lengths) {
-      contribs.push(g.slice(o, o + len));
+      contribs.push(g.subarray(o, o + len));
       o += len;
     }
     return contribs;
@@ -1147,8 +1151,9 @@ function concatAlong(vars, axis) {
       off += b;
     }
   };
-  const bufs = blocks.map((b) => new Float64Array(outer * b));
   return node({ data: out, shape }, vars, (g) => {
+    // One scratch slot per part, so the parts' buffers are distinct.
+    const bufs = blocks.map((b, k) => scratch(outer * b, k));
     let off = 0;
     for (let k = 0; k < vars.length; k++) {
       const b = blocks[k];
