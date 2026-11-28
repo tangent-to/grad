@@ -22,7 +22,7 @@
  * constants.
  */
 
-import { Var, runWithDeferredForward, topoOrder, variable } from './tape.js';
+import { Var, foreignVarError, isForeignVar, runWithDeferredForward, topoOrder, variable } from './tape.js';
 import { isTensor, nestedShape, sameShape, shapeStr, sizeOf, toNested, writeNested } from './tensor.js';
 import * as ops from './ops.js';
 import * as linalg from './linalg.js';
@@ -118,6 +118,7 @@ function rootValue(root) {
  * @private
  */
 function requireScalarObjective(out, where) {
+  if (isForeignVar(out)) throw foreignVarError(`${where}: the objective's result`);
   if (!(out instanceof Var)) {
     throw new Error(
       `${where}: the objective must return a Var built from this package's ops; ` +
@@ -334,6 +335,7 @@ export function jacobian(f) {
   return (x) => {
     const leaf = variable(x, 'input');
     const out = f(leaf);
+    if (isForeignVar(out)) throw foreignVarError('jacobian: the function\'s result');
     if (!(out instanceof Var)) {
       throw new Error('jacobian: the function must return a Var built from this package\'s ops');
     }

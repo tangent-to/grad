@@ -14,6 +14,14 @@
 
 import { asTensor, sameShape, shapeStr, sizeOf } from './tensor.js';
 
+/**
+ * Marks a Var across copies of this package. Two copies loaded side by side
+ * (one package pinning another grad than its neighbour) each have their own
+ * `Var` class, so `instanceof` fails across them; the shared symbol is how a
+ * copy recognizes the other's Var instead of taking it for a constant.
+ */
+const VAR_BRAND = Symbol.for('@tangent.to/grad.Var');
+
 /** A node in the computation graph. */
 export class Var {
   /**
@@ -54,6 +62,10 @@ export class Var {
 
   get data() {
     return this.value.data;
+  }
+
+  get [VAR_BRAND]() {
+    return true;
   }
 
   /** True for a rank-0 node, the only kind `backward()` can seed on its own. */
@@ -205,7 +217,23 @@ export function node(value, parents, backward, recompute = null, spec = null) {
  * @returns {Var}
  */
 export function toVar(x, name = 'argument') {
-  return x instanceof Var ? x : new Var(asTensor(x, name));
+  if (x instanceof Var) return x;
+  if (isForeignVar(x)) throw foreignVarError(name);
+  return new Var(asTensor(x, name));
+}
+
+/** True for a Var made by another loaded copy of this package. */
+export function isForeignVar(x) {
+  return x !== null && typeof x === 'object' && !(x instanceof Var) && x[VAR_BRAND] === true;
+}
+
+/** The error for a Var from another copy, naming the argument. */
+export function foreignVarError(name) {
+  return new Error(
+    `${name} is a Var from another copy of @tangent.to/grad. Two copies are loaded, and this one ` +
+      'would take the other\'s Var for a constant and drop its gradient. Install one copy: ' +
+      '`npm ls @tangent.to/grad` lists them, and `npm dedupe` merges them when the versions allow.',
+  );
 }
 
 /**

@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- A Var from another loaded copy of grad is refused, naming the argument,
+  instead of passing for a constant tensor and silently losing its gradient.
+  Two copies are loaded when one package pins another grad than its
+  neighbour; nn's Gaussian loss, written on proba's densities, stopped
+  learning its noise that way. The check works between copies from this
+  version on.
+
 ## [0.4.0] - 2026-11-28
 
 ### Added
