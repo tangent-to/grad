@@ -77,3 +77,29 @@ describe('blocked matmul kernels', () => {
     }
   }
 });
+
+describe('blocked batched matmul kernels (attention\'s per-sequence products)', () => {
+  const shapes = [[3, 1, 3, 2], [2, 5, 4, 3], [4, 9, 8, 9], [2, 13, 17, 11], [3, 7, 2, 1]];
+  for (const share of [0, 0.05, 0.3]) {
+    for (const [blocks, M, k, n] of shapes) {
+      it(`${blocks} × (${M}×${k} · ${k}×${n}), ${share * 100}% special values: bit for bit block by block`, () => {
+        const A = fill(blocks * M * k, share);
+        const B = fill(blocks * k * n, share);
+        const G = fill(blocks * M * n, share);
+        for (let i = 0; i < G.length; i += 5) G[i] = 0;
+        const { gradient } = valueAndGrad((p) => sum(mul(matmul(p.A, p.B), { data: G, shape: [blocks, M, n] })))({
+          A: { data: A, shape: [blocks, M, k] }, B: { data: B, shape: [blocks, k, n] },
+        });
+        const C = matmul({ data: A, shape: [blocks, M, k] }, { data: B, shape: [blocks, k, n] }).value.data;
+        for (let t = 0; t < blocks; t++) {
+          const a = A.subarray(t * M * k, (t + 1) * M * k);
+          const b = B.subarray(t * k * n, (t + 1) * k * n);
+          const [gA, gB] = backward(a, b, G.subarray(t * M * n, (t + 1) * M * n), M, k, n);
+          same(gradient.A.data.subarray(t * M * k, (t + 1) * M * k), gA);
+          same(gradient.B.data.subarray(t * k * n, (t + 1) * k * n), gB);
+          same(C.subarray(t * M * n, (t + 1) * M * n), forward(a, b, M, k, n));
+        }
+      });
+    }
+  }
+});
