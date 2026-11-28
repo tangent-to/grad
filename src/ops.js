@@ -752,7 +752,34 @@ export function matmul(aIn, bIn) {
   // showed up as 5–10%.
   const forwardOne = () => {
     out.fill(0);
-    for (let i = 0; i < M; i++) {
+    let i = 0;
+    // Four rows at a time share every load of B. Each output still adds its
+    // terms in the order p = 0, 1, …, so the result is bit for bit the
+    // row-by-row one. A zero entry of A is skipped (0 · ∞ would be NaN), so
+    // a group with one falls back to the rows one by one.
+    for (; i + 4 <= M; i += 4) {
+      const a0 = i * k, a1 = a0 + k, a2 = a1 + k, a3 = a2 + k;
+      const o0 = i * n, o1 = o0 + n, o2 = o1 + n, o3 = o2 + n;
+      for (let p = 0; p < k; p++) {
+        const x0 = A[a0 + p], x1 = A[a1 + p], x2 = A[a2 + p], x3 = A[a3 + p];
+        const bp = p * n;
+        if (x0 !== 0 && x1 !== 0 && x2 !== 0 && x3 !== 0) {
+          for (let j = 0; j < n; j++) {
+            const b = B[bp + j];
+            out[o0 + j] += x0 * b;
+            out[o1 + j] += x1 * b;
+            out[o2 + j] += x2 * b;
+            out[o3 + j] += x3 * b;
+          }
+        } else {
+          if (x0 !== 0) for (let j = 0; j < n; j++) out[o0 + j] += x0 * B[bp + j];
+          if (x1 !== 0) for (let j = 0; j < n; j++) out[o1 + j] += x1 * B[bp + j];
+          if (x2 !== 0) for (let j = 0; j < n; j++) out[o2 + j] += x2 * B[bp + j];
+          if (x3 !== 0) for (let j = 0; j < n; j++) out[o3 + j] += x3 * B[bp + j];
+        }
+      }
+    }
+    for (; i < M; i++) {
       for (let p = 0; p < k; p++) {
         const aip = A[i * k + p];
         if (aip === 0) continue;
@@ -766,7 +793,34 @@ export function matmul(aIn, bIn) {
     }
     ga.fill(0);
     gbt.fill(0);
-    for (let i = 0; i < M; i++) {
+    let i = 0;
+    // Four rows at a time share every load of Bᵀ and every update of B̄ᵀ.
+    // Ā's entries add over j in order and B̄'s over i in order, as row by row.
+    for (; i + 4 <= M; i += 4) {
+      const a0 = i * k, a1 = a0 + k, a2 = a1 + k, a3 = a2 + k;
+      const g0 = i * n, g1 = g0 + n, g2 = g1 + n, g3 = g2 + n;
+      for (let j = 0; j < n; j++) {
+        const h0 = g[g0 + j], h1 = g[g1 + j], h2 = g[g2 + j], h3 = g[g3 + j];
+        const bj = j * k;
+        if (h0 !== 0 && h1 !== 0 && h2 !== 0 && h3 !== 0) {
+          for (let p = 0; p < k; p++) {
+            const b = Bt[bj + p];
+            ga[a0 + p] += h0 * b;
+            ga[a1 + p] += h1 * b;
+            ga[a2 + p] += h2 * b;
+            ga[a3 + p] += h3 * b;
+            gbt[bj + p] = gbt[bj + p] + A[a0 + p] * h0 + A[a1 + p] * h1 + A[a2 + p] * h2 + A[a3 + p] * h3;
+          }
+        } else {
+          // Row by row, in order, skipping the zero entries of Ḡ.
+          if (h0 !== 0) for (let p = 0; p < k; p++) { ga[a0 + p] += h0 * Bt[bj + p]; gbt[bj + p] += A[a0 + p] * h0; }
+          if (h1 !== 0) for (let p = 0; p < k; p++) { ga[a1 + p] += h1 * Bt[bj + p]; gbt[bj + p] += A[a1 + p] * h1; }
+          if (h2 !== 0) for (let p = 0; p < k; p++) { ga[a2 + p] += h2 * Bt[bj + p]; gbt[bj + p] += A[a2 + p] * h2; }
+          if (h3 !== 0) for (let p = 0; p < k; p++) { ga[a3 + p] += h3 * Bt[bj + p]; gbt[bj + p] += A[a3 + p] * h3; }
+        }
+      }
+    }
+    for (; i < M; i++) {
       const ai = i * k;
       for (let j = 0; j < n; j++) {
         const gij = g[i * n + j];

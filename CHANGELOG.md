@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- The matrix product (unbatched) and its gradient work four rows at a time,
+  sharing each load of the right operand: 1.4 to 1.7 times the throughput on
+  the products of a recurrent step or a dense layer. Every entry still adds
+  its terms in the same order and skips the same zeros, so results are bit
+  for bit those of 0.4.0, which a test checks against the plain loop,
+  zeros, infinities and NaN included. In nn, a GRU or LSTM trains about a
+  third faster and predicts about 40% faster.
+
 ### Fixed
 - A Var from another loaded copy of grad is refused, naming the argument,
   instead of passing for a constant tensor and silently losing its gradient.

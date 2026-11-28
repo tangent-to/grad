@@ -1,0 +1,79 @@
+/**
+ * The unbatched matmul kernels work four rows at a time. Every output entry
+ * must still add its terms in the order of the row-by-row loop, and skip the
+ * zero entries it skipped, so the result is bit for bit the plain loop's:
+ * checked here against that loop with Object.is (which tells −0 from 0 and
+ * matches NaN), on row counts that do and do not divide by four, with zeros,
+ * infinities and NaN in A, B and the incoming gradient.
+ */
+import { describe, expect, it } from 'vitest';
+import { matmul, mul, sum, valueAndGrad } from '../src/index.js';
+
+let s = 11;
+const u = () => (s = (s * 1664525 + 1013904223) >>> 0) / 4294967296 - 0.5;
+const SPECIAL = [0, -0, Infinity, -Infinity, NaN, 1e300, -1e-300];
+function fill(length, share) {
+  return Float64Array.from({ length }, () => {
+    const r = u();
+    return Math.abs(r) < share ? SPECIAL[Math.floor((r + 0.5) * 1e6) % SPECIAL.length] : r;
+  });
+}
+
+/** C = A B, row by row, a zero of A skipped. */
+function forward(A, B, M, k, n) {
+  const C = new Float64Array(M * n);
+  for (let i = 0; i < M; i++) {
+    for (let p = 0; p < k; p++) {
+      const a = A[i * k + p];
+      if (a === 0) continue;
+      for (let j = 0; j < n; j++) C[i * n + j] += a * B[p * n + j];
+    }
+  }
+  return C;
+}
+
+/** Ā = G Bᵀ over j in order, B̄ = Aᵀ G over i in order, a zero of G skipped. */
+function backward(A, B, G, M, k, n) {
+  const gA = new Float64Array(M * k);
+  const gB = new Float64Array(k * n);
+  for (let i = 0; i < M; i++) {
+    for (let j = 0; j < n; j++) {
+      const g = G[i * n + j];
+      if (g === 0) continue;
+      for (let p = 0; p < k; p++) {
+        gA[i * k + p] += g * B[p * n + j];
+        gB[p * n + j] += A[i * k + p] * g;
+      }
+    }
+  }
+  return [gA, gB];
+}
+
+const same = (got, want) => {
+  expect(got.length).toBe(want.length);
+  const bad = Array.from(got).findIndex((v, i) => !Object.is(v, want[i]));
+  expect(bad, bad >= 0 ? `entry ${bad}: ${got[bad]} instead of ${want[bad]}` : '').toBe(-1);
+};
+
+describe('blocked matmul kernels', () => {
+  const shapes = [[1, 3, 2], [3, 5, 7], [4, 4, 4], [5, 9, 3], [8, 1, 6], [13, 17, 11], [32, 64, 40], [7, 2, 1]];
+  for (const share of [0, 0.05, 0.3]) {
+    for (const [M, k, n] of shapes) {
+      it(`${M}×${k} · ${k}×${n}, ${share * 100}% special values: bit for bit the row-by-row loop`, () => {
+        const A = fill(M * k, share);
+        const B = fill(k * n, share);
+        const G = fill(M * n, share);
+        // Zeros in the incoming gradient, whole and scattered.
+        for (let i = 0; i < G.length; i += 5) G[i] = 0;
+        const { gradient } = valueAndGrad((p) => sum(mul(matmul(p.A, p.B), G.length === 1 ? G[0] : { data: G, shape: [M, n] })))({
+          A: { data: A, shape: [M, k] }, B: { data: B, shape: [k, n] },
+        });
+        const [gA, gB] = backward(A, B, G, M, k, n);
+        same(gradient.A.data, gA);
+        same(gradient.B.data, gB);
+        const C = forward(A, B, M, k, n);
+        same(matmul({ data: A, shape: [M, k] }, { data: B, shape: [k, n] }).value.data, C);
+      });
+    }
+  }
+});
