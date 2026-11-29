@@ -27,6 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   faster for touching less memory. Gradients are bit for bit the same: a
   test checks a plan against `valueAndGrad` over repeated calls, and three
   mutations of the sharing fail it.
+- Compiled plans share forward values too, keeping each only while a later
+  op or a backward step reads it: nn's GRU and LSTM peak about 27% lower,
+  attention 11%, with the same values and gradients to the bit.
 
 ### Fixed
 - A Var from another loaded copy of grad is refused, naming the argument,

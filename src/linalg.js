@@ -76,16 +76,18 @@ export function cholesky(aIn) {
   // lina's public entry takes nested rows. Its flat kernel would save the round
   // trip, but is not exported; the conversion is a few percent of an O(n³)
   // factorization, and the validated forward is worth more than that.
-  const L = new Float64Array(n * n);
+  const value = { data: new Float64Array(n * n), shape: [n, n] };
   const forward = () => {
     const nested = new Array(n);
     for (let i = 0; i < n; i++) nested[i] = Array.from(a.value.data.subarray(i * n, i * n + n));
     const Lnested = linaCholesky(nested);
+    const L = value.data;
     L.fill(0); // the upper triangle stays zero, and a replay must not inherit it
     for (let i = 0; i < n; i++) for (let j = 0; j <= i; j++) L[i * n + j] = Lnested[i][j];
   };
 
-  return node({ data: L, shape: [n, n] }, [a], (gL) => {
+  return node(value, [a], (gL) => {
+    const L = value.data;
     // P = Φ(Lᵀ L̄): lower triangle of LᵀL̄, diagonal halved.
     const P = new Float64Array(n * n);
     for (let i = 0; i < n; i++) {
@@ -108,7 +110,7 @@ export function cholesky(aIn) {
       }
     }
     return [gA];
-  }, forward, { op: 'cholesky' });
+  }, forward, { op: 'cholesky' }, { inputs: false, self: true });
 }
 
 /**
@@ -138,13 +140,16 @@ export function triangularSolve(tIn, bIn, opts = {}) {
     );
   }
   const k = vectorRhs ? 1 : b.shape[1];
-  const T = t.value.data;
-  const X = new Float64Array(n * k);
+  const value = { data: new Float64Array(n * k), shape: vectorRhs ? [n] : [n, k] };
   const forward = () => {
-    X.set(lower ? lowerSolve(T, b.value.data, n, k) : upperSolve(T, b.value.data, n, k));
+    const T = t.value.data;
+    value.data.set(lower ? lowerSolve(T, b.value.data, n, k) : upperSolve(T, b.value.data, n, k));
   };
 
-  return node({ data: X, shape: vectorRhs ? [n] : [n, k] }, [t, b], (gX) => {
+  // The backward pass reads the matrix and the solution, not the right-hand side.
+  return node(value, [t, b], (gX) => {
+    const T = t.value.data;
+    const X = value.data;
     // With X = T⁻¹B:  B̄ = T⁻ᵀ X̄  and  T̄ = −B̄ Xᵀ, kept to T's own triangle.
     const Tt = transposeFlat(T, n);
     const gB = lower ? upperSolve(Tt, gX, n, k) : lowerSolve(Tt, gX, n, k);
@@ -159,7 +164,7 @@ export function triangularSolve(tIn, bIn, opts = {}) {
       }
     }
     return [gT, gB];
-  }, forward, { op: 'triangularSolve', args: [{ lower }] });
+  }, forward, { op: 'triangularSolve', args: [{ lower }] }, { inputs: [0], self: true });
 }
 
 /**
@@ -221,7 +226,7 @@ export function solveGeneral(aIn, bIn) {
   }
   const k = vectorRhs ? 1 : b.shape[1];
 
-  const X = new Float64Array(n * k);
+  const value = { data: new Float64Array(n * k), shape: vectorRhs ? [n] : [n, k] };
   // Aᵀ feeds both adjoint solves. It is derived from the forward values, so a
   // replay has to refresh it here — leaving it captured from the build call
   // would give a correct-looking gradient computed at the wrong A.
@@ -232,11 +237,13 @@ export function solveGeneral(aIn, bIn) {
       ? Array.from(b.value.data)
       : toNestedFlat(b.value.data, n, k);
     const Xn = linaSolve(An, Bn);
-    X.set(vectorRhs ? Float64Array.from(Xn) : flattenNested(Xn, n, k));
+    value.data.set(vectorRhs ? Float64Array.from(Xn) : flattenNested(Xn, n, k));
     At = toNestedFlat(transposeFlat(a.value.data, n), n, n);
   };
 
-  return node({ data: X, shape: vectorRhs ? [n] : [n, k] }, [a, b], (gX) => {
+  // The backward pass reads the solution and its own copy of Aᵀ.
+  return node(value, [a, b], (gX) => {
+    const X = value.data;
     const rhs = vectorRhs ? Array.from(gX) : toNestedFlat(gX, n, k);
     const gBn = linaSolve(At, rhs);
     const gB = vectorRhs ? Float64Array.from(gBn) : flattenNested(gBn, n, k);
@@ -249,7 +256,7 @@ export function solveGeneral(aIn, bIn) {
       }
     }
     return [gA, gB];
-  }, forward, { op: 'solveGeneral' });
+  }, forward, { op: 'solveGeneral' }, { inputs: false, self: true });
 }
 
 /**

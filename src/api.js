@@ -419,7 +419,85 @@ function buildPlan(f, x, feed) {
   for (const nd of order) {
     if (nd.parents.length > 0 && !nd._recompute) return null; // a hand-built node
   }
-  return { isMap, leaves, inputs, root: out, order, signature: planSignature(x, feed), sweep: null };
+  return {
+    isMap, leaves, inputs, root: out, order, signature: planSignature(x, feed),
+    sweep: null, scratch: new Map(), fixed: null, values: null,
+  };
+}
+
+/**
+ * Value buffers for a plan's forward pass. A node's value is written at its
+ * step and read by its children's steps; unless a backward step reads it
+ * too, it is dead after its latest child, and nodes whose values are never
+ * live at once share one buffer. Every op overwrites its whole value before
+ * reading it, so what the buffer held does not matter. A plan used only for
+ * values shares without regard to the backward steps, and shares again, for
+ * them, on its first gradient call. Never shared: leaves and the root,
+ * values a backward step reads (taken from the shared buffers but never
+ * given back), and around an op that does not declare what it reads, or
+ * storage that two nodes hold, everything it touches.
+ * @private
+ */
+function shareValues(plan, backward) {
+  const { order, root } = plan;
+  const count = order.length;
+  const index = new Map(order.map((nd, i) => [nd, i]));
+  if (plan.fixed === null) {
+    // From the storage the graph was built with, before any is shared.
+    const fixed = new Uint8Array(count);
+    const holders = new Map();
+    for (const nd of order) {
+      const buf = nd.value.data.buffer;
+      holders.set(buf, (holders.get(buf) ?? 0) + 1);
+    }
+    for (let i = 0; i < count; i++) {
+      const nd = order[i];
+      const data = nd.value.data;
+      if (nd.parents.length === 0 || nd === root || holders.get(data.buffer) > 1 ||
+        data.byteOffset !== 0 || data.byteLength !== data.buffer.byteLength) fixed[i] = 1;
+      if (nd.parents.length > 0 && nd.reads === null) {
+        fixed[i] = 1;
+        for (const p of nd.parents) fixed[index.get(p)] = 1;
+      }
+    }
+    plan.fixed = fixed;
+  }
+  const { fixed } = plan;
+  const held = new Uint8Array(count);
+  const last = new Int32Array(count).fill(-1);
+  for (let i = 0; i < count; i++) {
+    const nd = order[i];
+    const r = nd.reads;
+    if (backward && r !== null) {
+      if (r.self) held[i] = 1;
+      if (r.inputs === true) for (const p of nd.parents) held[index.get(p)] = 1;
+      else if (r.inputs) for (const k of r.inputs) held[index.get(nd.parents[k])] = 1;
+    }
+    for (const p of nd.parents) last[index.get(p)] = i;
+  }
+  const first = plan.values === null;
+  const free = new Map();
+  for (let i = 0; i < count; i++) {
+    const nd = order[i];
+    if (!fixed[i]) {
+      // With no buffer to take, a node keeps the one it was built with, or
+      // gets its own if that one was shared before.
+      const len = nd.value.data.length;
+      const shared = free.get(len)?.pop();
+      if (shared !== undefined) nd.value.data = shared;
+      else if (!first) nd.value.data = new Float64Array(len);
+    }
+    // Given back only after this step, so a node never writes into a parent.
+    for (const p of nd.parents) {
+      const j = index.get(p);
+      if (fixed[j] || held[j] || last[j] !== i) continue;
+      last[j] = -1; // a parent twice over (mul(x, x)) is given back once
+      const len = p.value.data.length;
+      if (!free.has(len)) free.set(len, []);
+      free.get(len).push(p.value.data);
+    }
+  }
+  plan.values = backward ? 'grad' : 'value';
 }
 
 /**
@@ -473,7 +551,7 @@ function planSweep(plan) {
       free.get(len).push(nd.grad);
     }
   }
-  return { always, clearAt, scratch: new Map() };
+  return { always, clearAt };
 }
 
 /** Write new parameters and inputs into a plan's leaves and recompute. @private */
@@ -488,20 +566,25 @@ function replayForward(plan, x, feed) {
     // The signature matched, so every input the plan has is in `feed`.
     for (const k of Object.keys(inputs)) writeLeaf(inputs[k], feed[k], `input "${k}"`);
   }
-  for (let i = 0; i < order.length; i++) {
-    const r = order[i]._recompute;
-    if (r !== null) r();
-  }
+  // The plan's pool also holds the forward pass's expansions (ops.js binary).
+  withScratch(plan.scratch, () => {
+    for (let i = 0; i < order.length; i++) {
+      const r = order[i]._recompute;
+      if (r !== null) r();
+    }
+  });
 }
 
 /** Evaluate a built plan at new parameters, with the gradient. @private */
 function runPlan(plan, x, feed) {
   const { isMap, leaves, root, order } = plan;
+  if (plan.values !== 'grad') shareValues(plan, true);
   replayForward(plan, x, feed);
   requireScalarObjective(root, 'compile');
 
   if (plan.sweep === null) plan.sweep = planSweep(plan);
-  const { always, clearAt, scratch: pool } = plan.sweep;
+  const { always, clearAt } = plan.sweep;
+  const pool = plan.scratch;
   for (let i = 0; i < always.length; i++) always[i].fill(0);
   root.grad[0] = 1;
   withScratch(pool, () => {
@@ -536,6 +619,7 @@ function runPlan(plan, x, feed) {
 
 /** Evaluate a built plan at new parameters, forward only. @private */
 function runPlanValue(plan, x, feed) {
+  if (plan.values === null) shareValues(plan, false);
   replayForward(plan, x, feed);
   return rootValue(plan.root);
 }
@@ -771,7 +855,10 @@ export function compileFromJSON(json) {
     parts.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, v]) => `${k}:${v}`).join(',');
   const paramSig = isMap ? joined(sigParts) : sigParts[0][1];
   const signature = inputs === null ? paramSig : `${paramSig}|${joined(inputParts)}`;
-  const plan = { isMap, leaves: isMap ? leaves : single, inputs, root, order, signature, sweep: null };
+  const plan = {
+    isMap, leaves: isMap ? leaves : single, inputs, root, order, signature,
+    sweep: null, scratch: new Map(), fixed: null, values: null,
+  };
 
   const check = (x, feed) => {
     checkInputs(feed, 'compileFromJSON');

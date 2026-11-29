@@ -40,8 +40,11 @@ export class Var {
    *   value IN PLACE from its parents' current values. Present on every op,
    *   absent on leaves. `compile()` replays a graph through these; see the
    *   in-place invariant documented on {@link node}.
+   * @param {{op: string, args?: any[], list?: boolean}|null} [spec]
+   * @param {{inputs: boolean|number[], self: boolean}|null} [reads] - which
+   *   values the backward closure reads; see {@link node}.
    */
-  constructor(value, parents = [], backward = null, recompute = null, spec = null) {
+  constructor(value, parents = [], backward = null, recompute = null, spec = null, reads = null) {
     this.value = value;
     this.parents = parents;
     this._backward = backward;
@@ -53,6 +56,13 @@ export class Var {
      * @type {{op: string, args?: any[], list?: boolean}|null}
      */
     this.spec = spec;
+    /**
+     * Which values the backward closure reads: its parents' (`true`, or
+     * their indices) and its own. Null when not declared, which a plan
+     * takes to mean all of them.
+     * @type {{inputs: boolean|number[], self: boolean}|null}
+     */
+    this.reads = reads;
     /** @type {Float64Array|null} Accumulated gradient, filled by backward(). */
     this.grad = null;
   }
@@ -179,12 +189,20 @@ export function variable(x, name = 'value') {
  * backward closure derives from the forward values (a transpose, a
  * factorization) must be refreshed inside `recompute` for the same reason.
  *
+ * An op that declares `reads` promises more: its closures look up their own
+ * and their parents' storage (`value.data`) on every call instead of keeping
+ * it, so a compiled plan may hand that storage to another node once nothing
+ * reads it any more. `reads` says what the backward closure reads: the
+ * parents' values (`inputs`: true, false, or the indices of the ones it
+ * reads) and the node's own (`self`).
+ *
  * @param {import('./tensor.js').Tensor} value
  * @param {Var[]} parents
  * @param {(g: Float64Array) => Array<Float64Array|null>} backward
  * @param {() => void} [recompute]
  * @param {{op: string, args?: any[], list?: boolean}} [spec] - the op's exported
  *   name and static arguments, so a plan can be serialized and rebuilt.
+ * @param {{inputs: boolean|number[], self: boolean}} [reads]
  * @returns {Var}
  */
 let deferInitialForward = false;
@@ -204,12 +222,12 @@ export function runWithDeferredForward(fn) {
   }
 }
 
-export function node(value, parents, backward, recompute = null, spec = null) {
+export function node(value, parents, backward, recompute = null, spec = null, reads = null) {
   if (value.data.length !== sizeOf(value.shape)) {
     throw new Error(`op produced ${value.data.length} elements for shape ${shapeStr(value.shape)}`);
   }
   if (!deferInitialForward && recompute !== null) recompute();
-  return new Var(value, parents, backward, recompute, spec);
+  return new Var(value, parents, backward, recompute, spec, reads);
 }
 
 /**

@@ -93,6 +93,11 @@ function broadcastStrides(vShape, shape) {
  */
 const strideOf = (v) => (v.shape.length === 0 ? 0 : 1);
 
+/** What an op's backward pass reads: see `reads` on `node` (tape.js). @private */
+const NONE = { inputs: false, self: false };
+const INPUTS = { inputs: true, self: false };
+const SELF = { inputs: false, self: true };
+
 /**
  * Build a binary elementwise op from a forward and a backward KERNEL.
  *
@@ -113,8 +118,9 @@ const strideOf = (v) => (v.shape.length === 0 ? 0 : 1);
  * @param {string} op - name, for error messages
  * @param {(out:Float64Array, A:Float64Array, B:Float64Array, sa:number, sb:number, n:number) => void} fwd
  * @param {(g:Float64Array, ga:Float64Array, gb:Float64Array, A:Float64Array, B:Float64Array, out:Float64Array, sa:number, sb:number, n:number) => void} bwd
+ * @param {boolean} readsInputs - whether `bwd` reads A and B (it never reads out)
  */
-function binary(op, fwd, bwd) {
+function binary(op, fwd, bwd, readsInputs) {
   return (aIn, bIn, ...rest) => {
     // A binary op handed three operands used to compute the first two and drop
     // the rest, with no error and no clue: `sub(a, b, c)` quietly returned
@@ -139,15 +145,27 @@ function binary(op, fwd, bwd) {
     const eb = expands(b);
     const walkA = ea ? simplify(shape, broadcastStrides(a.shape, shape)) : null;
     const walkB = eb ? simplify(shape, broadcastStrides(b.shape, shape)) : null;
-    const A = ea ? new Float64Array(n) : a.value.data;
-    const B = eb ? new Float64Array(n) : b.value.data;
+    // An expansion the backward pass reads is the node's own; one it does
+    // not read lives only for the forward kernel, so it is scratch.
+    const EA = ea && readsInputs ? new Float64Array(n) : null;
+    const EB = eb && readsInputs ? new Float64Array(n) : null;
     const sa = strideOf(a);
     const sb = strideOf(b);
-    const out = new Float64Array(n);
+    const value = { data: new Float64Array(n), shape: shape.slice() };
     const forward = () => {
-      if (ea) copyStrided(A, a.value.data, walkA.shape, walkA.strides, 0);
-      if (eb) copyStrided(B, b.value.data, walkB.shape, walkB.strides, 0);
-      fwd(out, A, B, sa, sb, n);
+      let A = a.value.data;
+      let B = b.value.data;
+      if (ea) {
+        const e = EA ?? scratch(n, 0);
+        copyStrided(e, A, walkA.shape, walkA.strides, 0);
+        A = e;
+      }
+      if (eb) {
+        const e = EB ?? scratch(n, 1);
+        copyStrided(e, B, walkB.shape, walkB.strides, 0);
+        B = e;
+      }
+      fwd(value.data, A, B, sa, sb, n);
     };
 
     // Scratch, refilled on every reverse pass: the sweep adds a node's
@@ -162,12 +180,16 @@ function binary(op, fwd, bwd) {
       }
       return v.shape.length === 0 ? unbroadcastScalar(g) : g;
     };
-    return node({ data: out, shape: shape.slice() }, [a, b], (g) => {
+    // An operand read through its expansion is not read itself.
+    const inputs = [];
+    if (readsInputs && !ea) inputs.push(0);
+    if (readsInputs && !eb) inputs.push(1);
+    return node(value, [a, b], (g) => {
       const ga = scratch(n, 0);
       const gb = scratch(n, 1);
-      bwd(g, ga, gb, A, B, out, sa, sb, n);
+      bwd(g, ga, gb, EA ?? a.value.data, EB ?? b.value.data, value.data, sa, sb, n);
       return [fold(ga, a, walkA, 2), fold(gb, b, walkB, 3)];
-    }, forward, { op });
+    }, forward, { op }, { inputs, self: false });
   };
 }
 
@@ -179,22 +201,22 @@ function binary(op, fwd, bwd) {
  * @param {string} op
  * @param {(out:Float64Array, A:Float64Array, n:number) => void} fwd
  * @param {(g:Float64Array, ga:Float64Array, A:Float64Array, out:Float64Array, n:number) => void} bwd
+ * @param {{inputs: boolean, self: boolean}} reads - what `bwd` reads: A, out
  */
-function unary(op, fwd, bwd, args = undefined) {
+function unary(op, fwd, bwd, reads, args = undefined) {
   return (aIn, ...rest) => {
     if (rest.length > 0) {
       throw new Error(`${op}: takes exactly one operand, got ${1 + rest.length}`);
     }
     const a = toVar(aIn, `${op} operand`);
     const n = a.value.data.length;
-    const A = a.value.data;
-    const out = new Float64Array(n);
-    const forward = () => fwd(out, A, n);
-    return node({ data: out, shape: a.shape.slice() }, [a], (g) => {
+    const value = { data: new Float64Array(n), shape: a.shape.slice() };
+    const forward = () => fwd(value.data, a.value.data, n);
+    return node(value, [a], (g) => {
       const ga = scratch(n, 0);
-      bwd(g, ga, A, out, n);
+      bwd(g, ga, a.value.data, value.data, n);
       return [ga];
-    }, forward, args === undefined ? { op } : { op, args });
+    }, forward, args === undefined ? { op } : { op, args }, reads);
   };
 }
 
@@ -205,11 +227,12 @@ function unary(op, fwd, bwd, args = undefined) {
  * described on {@link binary}, so do not reach for it to add a common op.
  * @private
  */
-function unaryFn(op, f, df, args) {
+function unaryFn(op, f, df, reads, args) {
   return unary(
     op,
     (out, A, n) => { for (let i = 0; i < n; i++) out[i] = f(A[i]); },
     (g, ga, A, out, n) => { for (let i = 0; i < n; i++) ga[i] = g[i] * df(A[i], out[i]); },
+    reads,
     args,
   );
 }
@@ -261,6 +284,7 @@ export const add = variadic('add', binary(
   (g, ga, gb, _A, _B, _out, _sa, _sb, n) => {
     for (let i = 0; i < n; i++) { ga[i] = g[i]; gb[i] = g[i]; }
   },
+  false,
 ));
 
 export const sub = binary(
@@ -269,6 +293,7 @@ export const sub = binary(
   (g, ga, gb, _A, _B, _out, _sa, _sb, n) => {
     for (let i = 0; i < n; i++) { ga[i] = g[i]; gb[i] = -g[i]; }
   },
+  false,
 );
 
 /**
@@ -287,6 +312,7 @@ export const mul = variadic('mul', binary(
       gb[i] = g[i] * A[i * sa];
     }
   },
+  true,
 ));
 
 export const div = binary(
@@ -299,48 +325,56 @@ export const div = binary(
       gb[i] = (-g[i] * A[i * sa]) / (y * y);
     }
   },
+  true,
 );
 
 export const neg = unary(
   'neg',
   (out, A, n) => { for (let i = 0; i < n; i++) out[i] = -A[i]; },
   (g, ga, _A, _out, n) => { for (let i = 0; i < n; i++) ga[i] = -g[i]; },
+  NONE,
 );
 
 export const exp = unary(
   'exp',
   (out, A, n) => { for (let i = 0; i < n; i++) out[i] = Math.exp(A[i]); },
   (g, ga, _A, out, n) => { for (let i = 0; i < n; i++) ga[i] = g[i] * out[i]; },
+  SELF,
 );
 
 export const log = unary(
   'log',
   (out, A, n) => { for (let i = 0; i < n; i++) out[i] = Math.log(A[i]); },
   (g, ga, A, _out, n) => { for (let i = 0; i < n; i++) ga[i] = g[i] / A[i]; },
+  INPUTS,
 );
 
 export const sqrt = unary(
   'sqrt',
   (out, A, n) => { for (let i = 0; i < n; i++) out[i] = Math.sqrt(A[i]); },
   (g, ga, _A, out, n) => { for (let i = 0; i < n; i++) ga[i] = g[i] / (2 * out[i]); },
+  SELF,
 );
 
 export const square = unary(
   'square',
   (out, A, n) => { for (let i = 0; i < n; i++) out[i] = A[i] * A[i]; },
   (g, ga, A, _out, n) => { for (let i = 0; i < n; i++) ga[i] = g[i] * 2 * A[i]; },
+  INPUTS,
 );
 
 export const tanh = unary(
   'tanh',
   (out, A, n) => { for (let i = 0; i < n; i++) out[i] = Math.tanh(A[i]); },
   (g, ga, _A, out, n) => { for (let i = 0; i < n; i++) ga[i] = g[i] * (1 - out[i] * out[i]); },
+  SELF,
 );
 
 export const sigmoid = unary(
   'sigmoid',
   (out, A, n) => { for (let i = 0; i < n; i++) out[i] = 1 / (1 + Math.exp(-A[i])); },
   (g, ga, _A, out, n) => { for (let i = 0; i < n; i++) ga[i] = g[i] * out[i] * (1 - out[i]); },
+  SELF,
 );
 
 /**
@@ -372,6 +406,7 @@ export const maximum = binary(
       gb[i] = g[i] * (1 - left);
     }
   },
+  true,
 );
 
 /**
@@ -394,6 +429,7 @@ export const minimum = binary(
       gb[i] = g[i] * (1 - left);
     }
   },
+  true,
 );
 
 /**
@@ -460,6 +496,7 @@ export const lgamma = unary(
   'lgamma',
   (out, A, n) => { for (let i = 0; i < n; i++) out[i] = lgammaScalar(A[i]); },
   (g, ga, A, _out, n) => { for (let i = 0; i < n; i++) ga[i] = g[i] * digammaScalar(A[i]); },
+  INPUTS,
 );
 
 export const relu = unary(
@@ -468,6 +505,7 @@ export const relu = unary(
   // swallows it, which is exactly the signal a sampler needs to see.
   (out, A, n) => { for (let i = 0; i < n; i++) out[i] = Math.max(A[i], 0); },
   (g, ga, A, _out, n) => { for (let i = 0; i < n; i++) ga[i] = A[i] > 0 ? g[i] : 0; },
+  INPUTS,
 );
 
 /**
@@ -483,7 +521,7 @@ export function pow(aIn, k) {
   if (typeof k !== 'number' || !Number.isFinite(k)) {
     throw new Error(`pow: exponent must be a finite number; got ${k}`);
   }
-  return unaryFn('pow', (x) => Math.pow(x, k), (x) => k * Math.pow(x, k - 1), [k])(aIn);
+  return unaryFn('pow', (x) => Math.pow(x, k), (x) => k * Math.pow(x, k - 1), INPUTS, [k])(aIn);
 }
 
 /**
@@ -519,26 +557,31 @@ function reduction(op, a, options) {
 function additiveReduce(op, aIn, options, mean) {
   const a = toVar(aIn, `${op} operand`);
   const { outer, len, inner, shape, args } = reduction(op, a, options);
-  const A = a.value.data;
-  const out = new Float64Array(outer * inner);
+  const size = a.value.data.length;
+  const value = { data: new Float64Array(outer * inner), shape };
+  const spec = args === undefined ? { op } : { op, args };
   // A mean divides rather than multiplying by 1/len, as 0.3 did, so a
   // whole-tensor mean is bit-for-bit what it was.
   if (inner === 1) {
     // The whole tensor, or the last axis: each output sums one contiguous run.
     const forward = () => {
+      const A = a.value.data;
+      const out = value.data;
       for (let o = 0, base = 0; o < outer; o++, base += len) {
         let s = 0;
         for (let k = 0; k < len; k++) s += A[base + k];
         out[o] = mean ? s / len : s;
       }
     };
-    return node({ data: out, shape }, [a], (g) => {
-      const ga = scratch(A.length, 0);
+    return node(value, [a], (g) => {
+      const ga = scratch(size, 0);
       for (let o = 0, base = 0; o < outer; o++, base += len) ga.fill(mean ? g[o] / len : g[o], base, base + len);
       return [ga];
-    }, forward, args === undefined ? { op } : { op, args });
+    }, forward, spec, NONE);
   }
   const forward = () => {
+    const A = a.value.data;
+    const out = value.data;
     out.fill(0);
     for (let o = 0; o < outer; o++) {
       const base = o * len * inner;
@@ -550,8 +593,8 @@ function additiveReduce(op, aIn, options, mean) {
     }
     if (mean) for (let i = 0; i < out.length; i++) out[i] /= len;
   };
-  return node({ data: out, shape }, [a], (g) => {
-    const ga = scratch(A.length, 0);
+  return node(value, [a], (g) => {
+    const ga = scratch(size, 0);
     for (let o = 0; o < outer; o++) {
       const base = o * len * inner;
       const ob = o * inner;
@@ -561,7 +604,7 @@ function additiveReduce(op, aIn, options, mean) {
       }
     }
     return [ga];
-  }, forward, args === undefined ? { op } : { op, args });
+  }, forward, spec, NONE);
 }
 
 /**
@@ -616,10 +659,12 @@ export function mean(aIn, options) {
 export function max(aIn, options) {
   const a = toVar(aIn, 'max operand');
   const { outer, len, inner, shape, args } = reduction('max', a, options);
-  const A = a.value.data;
-  const out = new Float64Array(outer * inner);
+  const size = a.value.data.length;
+  const value = { data: new Float64Array(outer * inner), shape };
   const winner = new Int32Array(outer * inner);
   const forward = () => {
+    const A = a.value.data;
+    const out = value.data;
     for (let o = 0; o < outer; o++) {
       const base = o * len * inner;
       for (let i = 0; i < inner; i++) {
@@ -638,12 +683,13 @@ export function max(aIn, options) {
       }
     }
   };
-  return node({ data: out, shape }, [a], (g) => {
-    const ga = scratch(A.length, 0);
+  // The backward pass reads the winners, not the values.
+  return node(value, [a], (g) => {
+    const ga = scratch(size, 0);
     ga.fill(0);
     for (let j = 0; j < winner.length; j++) ga[winner[j]] = g[j];
     return [ga];
-  }, forward, args === undefined ? { op: 'max' } : { op: 'max', args });
+  }, forward, args === undefined ? { op: 'max' } : { op: 'max', args }, NONE);
 }
 
 /**
@@ -693,9 +739,15 @@ export function matmul(aIn, bIn) {
   // Unbatched, the leading axes fold into the rows: one product of M rows.
   const blocks = batched ? sizeOf(lead) : 1;
   const M = batched ? m : sizeOf(lead) * m;
-  const A = a.value.data;
-  const B = b.value.data;
-  const out = new Float64Array(blocks * M * n);
+  const sizeA = a.value.data.length;
+  const sizeB = b.value.data.length;
+  const value = { data: new Float64Array(blocks * M * n), shape: vectorRhs ? [...lead, m] : [...lead, m, n] };
+  // The storage, looked up again at the start of every pass (see `reads` on
+  // node). Captured rather than passed to the kernels: as arguments they
+  // cost 3–4% of an LSTM's forward pass.
+  let A = a.value.data;
+  let B = b.value.data;
+  let out = value.data;
 
   // The kernels are closures over this node's sizes, not shared functions
   // taking them as arguments: V8 optimizes the inner loops markedly better
@@ -882,21 +934,26 @@ export function matmul(aIn, bIn) {
       for (let j = 0; j < n; j++) gb[p * n + j] = gbt[j * k + p];
     }
   };
-  const forward = blocks === 1 ? forwardOne : () => {
-    for (let t = 0; t < blocks; t++) forwardBlock(t * M * n, t * M * k, batched ? t * k * n : 0);
+  const forward = () => {
+    A = a.value.data;
+    B = b.value.data;
+    out = value.data;
+    if (blocks === 1) forwardOne();
+    else for (let t = 0; t < blocks; t++) forwardBlock(t * M * n, t * M * k, batched ? t * k * n : 0);
   };
 
-  const shape = vectorRhs ? [...lead, m] : [...lead, m, n];
-  return node({ data: out, shape }, [a, b], (g) => {
+  return node(value, [a, b], (g) => {
+    A = a.value.data;
+    B = b.value.data;
     // Scratch (see scratch.js): the products' adjoints and the transposes.
-    const ga = scratch(A.length, 0);
-    const gb = scratch(B.length, 1);
+    const ga = scratch(sizeA, 0);
+    const gb = scratch(sizeB, 1);
     const Bt = scratch(k * n, 2);
     const gbt = scratch(k * n, 3);
     if (blocks === 1) backwardOne(g, ga, gb, Bt, gbt);
     else for (let t = 0; t < blocks; t++) backwardBlock(g, ga, gb, Bt, gbt, t * M * n, t * M * k, batched ? t * k * n : 0);
     return [ga, gb];
-  }, forward, { op: 'matmul' });
+  }, forward, { op: 'matmul' }, INPUTS);
 }
 
 /**
@@ -912,13 +969,13 @@ export function dot(uIn, vIn) {
     throw new Error(`dot: needs two vectors of equal length, got ${shapeStr(u.shape)} and ${shapeStr(v.shape)}`);
   }
   const n = u.shape[0];
-  const out = new Float64Array(1);
+  const value = { data: new Float64Array(1), shape: [] };
   const forward = () => {
     let s = 0;
     for (let i = 0; i < n; i++) s += u.value.data[i] * v.value.data[i];
-    out[0] = s;
+    value.data[0] = s;
   };
-  return node({ data: out, shape: [] }, [u, v], (g) => {
+  return node(value, [u, v], (g) => {
     const gu = scratch(n, 0);
     const gv = scratch(n, 1);
     for (let i = 0; i < n; i++) {
@@ -926,7 +983,7 @@ export function dot(uIn, vIn) {
       gv[i] = g[0] * u.value.data[i];
     }
     return [gu, gv];
-  }, forward, { op: 'dot' });
+  }, forward, { op: 'dot' }, INPUTS);
 }
 
 /**
@@ -953,11 +1010,10 @@ export function transpose(aIn, perm) {
   const own = stridesOf(a.shape);
   const shape = p.map((k) => a.shape[k]);
   const walk = simplify(shape, p.map((k) => own[k]));
-  const src = a.value.data;
-  const out = new Float64Array(src.length);
-  const forward = () => copyStrided(out, src, walk.shape, walk.strides, 0);
-  return node({ data: out, shape }, [a], (g) => [(into) => addStrided(into, g, walk.shape, walk.strides, 0)],
-    forward, perm === undefined ? { op: 'transpose' } : { op: 'transpose', args: [p.slice()] });
+  const value = { data: new Float64Array(a.value.data.length), shape };
+  const forward = () => copyStrided(value.data, a.value.data, walk.shape, walk.strides, 0);
+  return node(value, [a], (g) => [(into) => addStrided(into, g, walk.shape, walk.strides, 0)],
+    forward, perm === undefined ? { op: 'transpose' } : { op: 'transpose', args: [p.slice()] }, NONE);
 }
 
 /**
@@ -971,17 +1027,17 @@ export function diagPart(aIn) {
     throw new Error(`diagPart: needs a square matrix, got ${shapeStr(a.shape)}`);
   }
   const n = a.shape[0];
-  const out = new Float64Array(n);
+  const value = { data: new Float64Array(n), shape: [n] };
   const forward = () => {
-    for (let i = 0; i < n; i++) out[i] = a.value.data[i * n + i];
+    for (let i = 0; i < n; i++) value.data[i] = a.value.data[i * n + i];
   };
-  return node({ data: out, shape: [n] }, [a], (g) => {
+  return node(value, [a], (g) => {
     // Scratch holds another node's values: clear the off-diagonal.
     const ga = scratch(n * n, 0);
     ga.fill(0);
     for (let i = 0; i < n; i++) ga[i * n + i] = g[i];
     return [ga];
-  }, forward, { op: 'diagPart' });
+  }, forward, { op: 'diagPart' }, NONE);
 }
 
 /**
@@ -1016,14 +1072,15 @@ export function addDiag(aIn, alphaIn) {
   if (!perRow && alpha.shape.length !== 0) {
     throw new Error(`addDiag: diagonal must be a scalar or a vector, got ${shapeStr(alpha.shape)}`);
   }
-  const out = new Float64Array(n * n);
+  const value = { data: new Float64Array(n * n), shape: [n, n] };
   const forward = () => {
+    const out = value.data;
     out.set(a.value.data);
     for (let i = 0; i < n; i++) out[i * n + i] += perRow ? alpha.value.data[i] : alpha.value.data[0];
   };
 
   const gAlpha = new Float64Array(perRow ? n : 1);
-  return node({ data: out, shape: [n, n] }, [a, alpha], (g) => {
+  return node(value, [a, alpha], (g) => {
     gAlpha.fill(0);
     for (let i = 0; i < n; i++) {
       if (perRow) gAlpha[i] = g[i * n + i];
@@ -1032,7 +1089,7 @@ export function addDiag(aIn, alphaIn) {
     // g is the node's own grad buffer, which the caller keeps accumulating
     // into; the matrix parent needs a copy, not a view of it.
     return [g.slice(), gAlpha];
-  }, forward, { op: 'addDiag' });
+  }, forward, { op: 'addDiag' }, NONE);
 }
 
 /**
@@ -1061,9 +1118,10 @@ export function reshape(aIn, shape) {
       `reshape: cannot view ${a.value.data.length} elements as ${shapeStr(shape)}`,
     );
   }
-  const out = new Float64Array(a.value.data.length);
-  const forward = () => out.set(a.value.data);
-  return node({ data: out, shape: shape.slice() }, [a], (g) => [g], forward, { op: 'reshape', args: [shape.slice()] });
+  // A copy, not a view of the parent's storage, so each has its own lifetime.
+  const value = { data: new Float64Array(a.value.data.length), shape: shape.slice() };
+  const forward = () => value.data.set(a.value.data);
+  return node(value, [a], (g) => [g], forward, { op: 'reshape', args: [shape.slice()] }, NONE);
 }
 
 /**
@@ -1106,11 +1164,10 @@ export function slice(aIn, start, size) {
   for (let d = 0; d < rank; d++) base += start[d] * strides[d];
   const shape = size.slice();
   const walk = simplify(shape, strides);
-  const src = a.value.data;
-  const out = new Float64Array(sizeOf(shape));
-  const forward = () => copyStrided(out, src, walk.shape, walk.strides, base);
-  return node({ data: out, shape }, [a], (g) => [(into) => addStrided(into, g, walk.shape, walk.strides, base)],
-    forward, { op: 'slice', args: [start.slice(), size.slice()] });
+  const value = { data: new Float64Array(sizeOf(shape)), shape };
+  const forward = () => copyStrided(value.data, a.value.data, walk.shape, walk.strides, base);
+  return node(value, [a], (g) => [(into) => addStrided(into, g, walk.shape, walk.strides, base)],
+    forward, { op: 'slice', args: [start.slice(), size.slice()] }, NONE);
 }
 
 /**
@@ -1140,15 +1197,15 @@ export function concat(parts, options = {}) {
   }
   const lengths = vars.map((v) => v.value.data.length);
   const total = lengths.reduce((a, b) => a + b, 0);
-  const out = new Float64Array(total);
+  const value = { data: new Float64Array(total), shape: [total] };
   const forward = () => {
     let off = 0;
     for (const v of vars) {
-      out.set(v.value.data, off);
+      value.data.set(v.value.data, off);
       off += v.value.data.length;
     }
   };
-  return node({ data: out, shape: [total] }, vars, (g) => {
+  return node(value, vars, (g) => {
     const contribs = [];
     let o = 0;
     for (const len of lengths) {
@@ -1156,7 +1213,7 @@ export function concat(parts, options = {}) {
       o += len;
     }
     return contribs;
-  }, forward, { op: 'concat', list: true });
+  }, forward, { op: 'concat', list: true }, NONE);
 }
 
 /** How a rank is named in an error message. @private */
@@ -1189,8 +1246,9 @@ function concatAlong(vars, axis) {
   const width = blocks.reduce((a, b) => a + b, 0);
   const shape = ref.slice();
   shape[axis] = vars.reduce((a, v) => a + v.shape[axis], 0);
-  const out = new Float64Array(outer * width);
+  const value = { data: new Float64Array(outer * width), shape };
   const forward = () => {
+    const out = value.data;
     let off = 0;
     for (let k = 0; k < vars.length; k++) {
       const src = vars[k].value.data;
@@ -1200,7 +1258,7 @@ function concatAlong(vars, axis) {
       off += b;
     }
   };
-  return node({ data: out, shape }, vars, (g) => {
+  return node(value, vars, (g) => {
     // One scratch slot per part, so the parts' buffers are distinct.
     const bufs = blocks.map((b, k) => scratch(outer * b, k));
     let off = 0;
@@ -1211,7 +1269,7 @@ function concatAlong(vars, axis) {
       off += b;
     }
     return bufs;
-  }, forward, { op: 'concat', list: true, args: [{ axis }] });
+  }, forward, { op: 'concat', list: true, args: [{ axis }] }, NONE);
 }
 
 /**
@@ -1241,11 +1299,12 @@ export function gather(tableIn, indexIn) {
   const rows = a.shape[0];
   const width = sizeOf(a.shape.slice(1));
   const m = index.value.data.length;
-  const A = a.value.data;
-  const I = index.value.data;
   const at = new Int32Array(m);
-  const out = new Float64Array(m * width);
+  const value = { data: new Float64Array(m * width), shape };
   const forward = () => {
+    const A = a.value.data;
+    const I = index.value.data;
+    const out = value.data;
     for (let i = 0; i < m; i++) {
       const r = I[i];
       if (!Number.isInteger(r) || r < 0 || r >= rows) {
@@ -1256,13 +1315,14 @@ export function gather(tableIn, indexIn) {
       else out.set(A.subarray(r * width, r * width + width), i * width);
     }
   };
-  return node({ data: out, shape }, [a, index], (g) => [(into) => {
+  // The backward pass reads the rows picked, not the values.
+  return node(value, [a, index], (g) => [(into) => {
     for (let i = 0; i < m; i++) {
       const to = at[i] * width;
       const from = i * width;
       for (let j = 0; j < width; j++) into[to + j] += g[from + j];
     }
-  }, null], forward, { op: 'gather' });
+  }, null], forward, { op: 'gather' }, NONE);
 }
 
 export { zeros, sameShape };
