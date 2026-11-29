@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `sin` and `cos`, elementwise, checked against PyTorch and R.
+- Type definitions, generated from the JSDoc.
+- `help(name)` returns an export's documentation, for notebooks and coding
+  assistants; `llms.txt` and `llms-full.txt` ship with the package.
 
 ### Changed
 - The matrix product and its gradient run in WebAssembly SIMD where it is

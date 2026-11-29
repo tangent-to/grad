@@ -3,3 +3,6 @@ dist/
 coverage/
 *.log
 .venv/
+/types/
+/llms.txt
+/llms-full.txt

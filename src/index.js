@@ -23,3 +23,5 @@ export {
 } from './ops.js';
 export { cholesky, triangularSolve, logdetPSD, solvePSD, solveGeneral, inv } from './linalg.js';
 export { grad, valueAndGrad, valueAndGradFns, splitValueAndGrad, compile, compileFromJSON, jacobian } from './api.js';
+export { help } from './help.js';
+export { version } from './version.js';

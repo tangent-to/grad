@@ -22,6 +22,10 @@ import { wasmBackward, wasmForward } from './wasm.js';
 import { node, toVar } from './tape.js';
 import { addStrided, copyStrided, simplify, stridesOf } from './strided.js';
 
+/** @typedef {import('./tape.js').Var} Var */
+/** An operand: a `Var`, a number, a nested array or a tensor `{ data, shape }`. */
+/** @typedef {Var|number|number[]|number[][]|import('./tensor.js').Tensor} Operand */
+
 /**
  * Fold a gradient contribution back onto a scalar parent that was broadcast:
  * the SUM over the output it was spread across.
@@ -273,8 +277,7 @@ function variadic(op, binaryOp) {
  * Sum of two or more operands, elementwise, broadcasting a scalar against
  * anything and a vector against the rows of a matrix.
  *
- * @param {...(Var|number|number[]|number[][])} operands - at least two
- * @returns {Var}
+ * @type {(...operands: Operand[]) => Var} at least two operands
  *
  * @example
  * const mu = add(intercept, mul(slope, X), seasonOffset);
@@ -288,6 +291,12 @@ export const add = variadic('add', binary(
   false,
 ));
 
+/**
+ * Difference `a - b`, elementwise, broadcasting by numpy's rules. Binary only:
+ * `sub(a, b, c)` is refused.
+ *
+ * @type {(a: Operand, b: Operand) => Var}
+ */
 export const sub = binary(
   'sub',
   (out, A, B, sa, sb, n) => { for (let i = 0; i < n; i++) out[i] = A[i * sa] - B[i * sb]; },
@@ -301,8 +310,7 @@ export const sub = binary(
  * Product of two or more operands, elementwise, broadcasting a scalar against
  * anything and a vector against the rows of a matrix.
  *
- * @param {...(Var|number|number[]|number[][])} operands - at least two
- * @returns {Var}
+ * @type {(...operands: Operand[]) => Var} at least two operands
  */
 export const mul = variadic('mul', binary(
   'mul',
@@ -316,6 +324,11 @@ export const mul = variadic('mul', binary(
   true,
 ));
 
+/**
+ * Quotient `a / b`, elementwise, broadcasting by numpy's rules. Binary only.
+ *
+ * @type {(a: Operand, b: Operand) => Var}
+ */
 export const div = binary(
   'div',
   (out, A, B, sa, sb, n) => { for (let i = 0; i < n; i++) out[i] = A[i * sa] / B[i * sb]; },
@@ -329,6 +342,11 @@ export const div = binary(
   true,
 );
 
+/**
+ * Negation, elementwise.
+ *
+ * @type {(a: Operand) => Var}
+ */
 export const neg = unary(
   'neg',
   (out, A, n) => { for (let i = 0; i < n; i++) out[i] = -A[i]; },
@@ -336,6 +354,11 @@ export const neg = unary(
   NONE,
 );
 
+/**
+ * Exponential, elementwise.
+ *
+ * @type {(a: Operand) => Var}
+ */
 export const exp = unary(
   'exp',
   (out, A, n) => { for (let i = 0; i < n; i++) out[i] = Math.exp(A[i]); },
@@ -343,6 +366,11 @@ export const exp = unary(
   SELF,
 );
 
+/**
+ * Natural logarithm, elementwise. Gives `-Infinity` at 0 and `NaN` below.
+ *
+ * @type {(a: Operand) => Var}
+ */
 export const log = unary(
   'log',
   (out, A, n) => { for (let i = 0; i < n; i++) out[i] = Math.log(A[i]); },
@@ -350,6 +378,11 @@ export const log = unary(
   INPUTS,
 );
 
+/**
+ * Square root, elementwise. Its gradient is infinite at 0.
+ *
+ * @type {(a: Operand) => Var}
+ */
 export const sqrt = unary(
   'sqrt',
   (out, A, n) => { for (let i = 0; i < n; i++) out[i] = Math.sqrt(A[i]); },
@@ -357,6 +390,11 @@ export const sqrt = unary(
   SELF,
 );
 
+/**
+ * Square, elementwise.
+ *
+ * @type {(a: Operand) => Var}
+ */
 export const square = unary(
   'square',
   (out, A, n) => { for (let i = 0; i < n; i++) out[i] = A[i] * A[i]; },
@@ -364,6 +402,11 @@ export const square = unary(
   INPUTS,
 );
 
+/**
+ * Hyperbolic tangent, elementwise.
+ *
+ * @type {(a: Operand) => Var}
+ */
 export const tanh = unary(
   'tanh',
   (out, A, n) => { for (let i = 0; i < n; i++) out[i] = Math.tanh(A[i]); },
@@ -371,6 +414,11 @@ export const tanh = unary(
   SELF,
 );
 
+/**
+ * Sine, elementwise, in radians.
+ *
+ * @type {(a: Operand) => Var}
+ */
 export const sin = unary(
   'sin',
   (out, A, n) => { for (let i = 0; i < n; i++) out[i] = Math.sin(A[i]); },
@@ -378,6 +426,11 @@ export const sin = unary(
   INPUTS,
 );
 
+/**
+ * Cosine, elementwise, in radians.
+ *
+ * @type {(a: Operand) => Var}
+ */
 export const cos = unary(
   'cos',
   (out, A, n) => { for (let i = 0; i < n; i++) out[i] = Math.cos(A[i]); },
@@ -385,6 +438,11 @@ export const cos = unary(
   INPUTS,
 );
 
+/**
+ * Logistic function `1 / (1 + exp(-a))`, elementwise.
+ *
+ * @type {(a: Operand) => Var}
+ */
 export const sigmoid = unary(
   'sigmoid',
   (out, A, n) => { for (let i = 0; i < n; i++) out[i] = 1 / (1 + Math.exp(-A[i])); },
@@ -514,6 +572,11 @@ export const lgamma = unary(
   INPUTS,
 );
 
+/**
+ * `max(a, 0)`, elementwise. `relu'(0) = 0`; a `NaN` stays `NaN`.
+ *
+ * @type {(a: Operand) => Var}
+ */
 export const relu = unary(
   'relu',
   // Math.max, not `A[i] > 0 ? A[i] : 0`: the ternary answers 0 for NaN and

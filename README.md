@@ -15,6 +15,9 @@ and [proba](https://github.com/tangent-to/proba).
 npm install @tangent.to/grad      # or, on Deno: deno add jsr:@tangent/grad
 ```
 
+Types ship with the package. In a notebook, `await help('compile')` returns
+an export's documentation; `llms-full.txt` in the package holds all of it.
+
 ```js
 import { valueAndGrad, add, mul, sub, sum, square } from '@tangent.to/grad';
 
