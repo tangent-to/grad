@@ -1,12 +1,14 @@
 {
   "name": "@tangent/grad",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "exports": "./src/index.js",
   "publish": {
     "include": [
       "src/**/*.js",
       "README.md",
-      "LICENSE"
+      "LICENSE",
+      "llms.txt",
+      "llms-full.txt"
     ],
     "exclude": [
       "**/*.test.js"

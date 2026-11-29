@@ -24,7 +24,14 @@ const base = {
 // Declarations, from the JSDoc. `@internal` keeps an export out of llms.txt
 // and help() (TypeScript's stripInternal only works on TypeScript sources).
 rmSync(typesDir, { recursive: true, force: true });
-const program = ts.createProgram([resolve('src/index.js')], {
+// Every entry point: the main one, and each subpath export whose implementation
+// is a source file (mc's `./persistence`), so it gets declarations too.
+const subpaths = typeof pkg.exports === 'object' && pkg.exports ? Object.values(pkg.exports) : [];
+const entryPoints = [resolve('src/index.js'), ...subpaths
+  .map((e) => typeof e === 'string' ? e : e?.default)
+  .filter((p) => typeof p === 'string' && p.startsWith('./src/'))
+  .map((p) => resolve(p))];
+const program = ts.createProgram(entryPoints, {
   ...base,
   allowJs: true,
   declaration: true,
@@ -52,7 +59,8 @@ const keepDocs = (context) => (file) => {
     if (!ts.isFunctionDeclaration(s) && !ts.isVariableStatement(s)) return s;
     const doc = docs.get(names(s)[0]);
     const original = ts.getOriginalNode(s);
-    const has = original.getSourceFile && docOf(original, original.getSourceFile()) === doc;
+    const originalSource = original.getSourceFile?.();
+    const has = originalSource && docOf(original, originalSource) === doc;
     if (!doc || has || ts.getSyntheticLeadingComments(s)?.length) return s;
     return ts.addSyntheticLeadingComment(s, ts.SyntaxKind.MultiLineCommentTrivia, doc.slice(2, -2), true);
   });

@@ -12,9 +12,12 @@ async function read() {
   if (here.startsWith('file:')) {
     const local = new URL('../llms-full.txt', here);
     try {
-      const fs = globalThis.process?.getBuiltinModule?.('node:fs');
-      if (fs) return fs.readFileSync(local, 'utf8');
       if (globalThis.Deno) return await globalThis.Deno.readTextFile(local);
+      if (globalThis.process?.versions?.node) {
+        const moduleName = 'node:fs';
+        const fs = globalThis.process.getBuiltinModule?.(moduleName) ?? await import(moduleName);
+        return fs.readFileSync(local, 'utf8');
+      }
     } catch {
       // not built here: the published copy
     }

@@ -66,6 +66,8 @@ jobs:
       # disabled, so a package can be released the same day as an intra-suite
       # dependency it was just published alongside. Writes an (untracked)
       # deno.lock, hence --allow-dirty below.
+      - name: Generate API reference
+        run: npm run build:docs -- --check
       - name: Resolve dependencies (bypass cooldown for intra-suite deps)
         run: deno cache --minimum-dependency-age=0 src/index.js
       # Idempotent like the npm job: a Release run can half-succeed (npm
