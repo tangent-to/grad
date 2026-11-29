@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `sin` and `cos`, elementwise, checked against PyTorch and R.
 
 ### Changed
+- The matrix product and its gradient run in WebAssembly SIMD where it is
+  available (embedded, no file to fetch), bit for bit the JS kernels, which
+  remain the fallback: nn's GRU and LSTM train and predict in about half the
+  time, its transformer in 30% less.
 - The matrix product and its gradient work four rows at a time, sharing
   each load of the right operand: 1.4 to 1.7 times the throughput on the
   products of a recurrent step or a dense layer, and on the batched

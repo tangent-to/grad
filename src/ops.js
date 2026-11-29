@@ -18,6 +18,7 @@
 
 import { sameShape, shapeStr, sizeOf, zeros } from './tensor.js';
 import { scratch } from './scratch.js';
+import { wasmBackward, wasmForward } from './wasm.js';
 import { node, toVar } from './tape.js';
 import { addStrided, copyStrided, simplify, stridesOf } from './strided.js';
 
@@ -763,6 +764,9 @@ export function matmul(aIn, bIn) {
   let B = b.value.data;
   let out = value.data;
 
+  // Where WebAssembly SIMD is available, products of more than a few
+  // entries run in wasm.js instead: the same kernels, two columns at a time,
+  // bit for bit the same. These JS ones are the fallback and the reference.
   // The kernels are closures over this node's sizes, not shared functions
   // taking them as arguments: V8 optimizes the inner loops markedly better
   // when M, k and n are captured constants (a shared kernel cost a third of
@@ -952,6 +956,7 @@ export function matmul(aIn, bIn) {
     A = a.value.data;
     B = b.value.data;
     out = value.data;
+    if (wasmForward(A, B, out, blocks, M, k, n, batched)) return;
     if (blocks === 1) forwardOne();
     else for (let t = 0; t < blocks; t++) forwardBlock(t * M * n, t * M * k, batched ? t * k * n : 0);
   };
@@ -962,6 +967,7 @@ export function matmul(aIn, bIn) {
     // Scratch (see scratch.js): the products' adjoints and the transposes.
     const ga = scratch(sizeA, 0);
     const gb = scratch(sizeB, 1);
+    if (wasmBackward(g, A, B, ga, gb, blocks, M, k, n, batched)) return [ga, gb];
     const Bt = scratch(k * n, 2);
     const gbt = scratch(k * n, 3);
     if (blocks === 1) backwardOne(g, ga, gb, Bt, gbt);

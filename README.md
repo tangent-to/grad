@@ -99,6 +99,10 @@ Limits: float64 on the CPU only, no GPU backend, no forward mode. `jacobian` is
 reverse mode, so it pays when outputs are few; it is a poor fit for a square
 Jacobian such as a stiff ODE solver's.
 
+Matrix products run in WebAssembly SIMD where the runtime allows it, with the
+same results to the bit as the JS fallback; `globalThis.TANGENT_GRAD_NO_WASM = true`
+forces the JS kernels.
+
 ## API
 
 | | |
