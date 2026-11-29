@@ -18,7 +18,7 @@ import { describe, expect, it } from 'vitest';
 import {
   add, addDiag, cholesky, compile, lgamma, concat, diagPart, div, dot, exp, inv, log,
   logdetPSD, matmul, maximum, mean, minimum, mul, neg, pow, relu, reshape,
-  sigmoid, slice, solveGeneral, solvePSD, sqrt, square, sub, sum, tanh, trace,
+  sigmoid, sin, cos, slice, solveGeneral, solvePSD, sqrt, square, sub, sum, tanh, trace,
   transpose, triangularSolve, valueAndGrad, valueAndGradFns, variable, Var,
 } from '../src/index.js';
 
@@ -66,6 +66,8 @@ describe('compile: elementwise ops replay', () => {
     square: (p) => square(p.b),
     pow: (p) => pow(add(p.a, 2), 3),
     tanh: (p) => tanh(p.b),
+    sin: (p) => sin(p.b),
+    cos: (p) => cos(p.a),
     sigmoid: (p) => sigmoid(p.b),
     maximum: (p) => maximum(p.a, p.b),
     minimum: (p) => minimum(p.a, p.b),

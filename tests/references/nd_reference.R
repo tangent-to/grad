@@ -59,6 +59,7 @@ run <- function(c) {
                 maximum = array(pmax(A, B), dim = out))
     return(fromR(y))
   }
+  if (op %in% c("sin", "cos")) return(fromR(if (op == "sin") sin(a) else cos(a)))
   if (op %in% c("sum", "mean", "max")) {
     f <- switch(op, sum = sum, mean = mean, max = max)
     if (is.null(args$axis)) return(fromR(f(a), scalar = TRUE))

@@ -44,6 +44,8 @@ function opOf(c) {
       return (p) => g.reshape(p.a, args.shape);
     case 'gather':
       return (p, i) => g.gather(p.a, i.index);
+    case 'sin': case 'cos':
+      return (p) => g[op](p.a);
     default:
       throw new Error(`no op ${op}`);
   }

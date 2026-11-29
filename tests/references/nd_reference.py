@@ -192,6 +192,8 @@ def run(c):
         y = a.reshape(args["shape"])
     elif op == "gather":
         y = a[t["index"].long()]
+    elif op in ("sin", "cos"):
+        y = torch.sin(a) if op == "sin" else torch.cos(a)
     else:
         raise ValueError(op)
     w = torch.tensor(values(list(y.shape)))
@@ -201,6 +203,13 @@ def run(c):
     grads = {k: enc(v.grad.numpy()) for k, v in t.items() if v.requires_grad}
     return {"name": c["name"], "output": enc(y.detach().numpy()), "grads": grads}
 
+
+# Elementwise sin and cos, on a generator of their own so the cases above keep
+# their values; a wide range checks the argument reduction of large angles.
+ew = np.random.default_rng(11)
+for op in ["sin", "cos"]:
+    for shape, hi in (([7], 6.0), ([2, 3, 4], 6.0), ([5], 1e4)):
+        case(f"{op} {shape} within {hi}", op, {"a": ew.uniform(-hi, hi, size=shape)})
 
 results = [run(c) for c in cases]
 meta = {"generator": "nd_reference.py", "torch": torch.__version__, "numpy": np.__version__,

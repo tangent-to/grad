@@ -370,6 +370,20 @@ export const tanh = unary(
   SELF,
 );
 
+export const sin = unary(
+  'sin',
+  (out, A, n) => { for (let i = 0; i < n; i++) out[i] = Math.sin(A[i]); },
+  (g, ga, A, _out, n) => { for (let i = 0; i < n; i++) ga[i] = g[i] * Math.cos(A[i]); },
+  INPUTS,
+);
+
+export const cos = unary(
+  'cos',
+  (out, A, n) => { for (let i = 0; i < n; i++) out[i] = Math.cos(A[i]); },
+  (g, ga, A, _out, n) => { for (let i = 0; i < n; i++) ga[i] = -g[i] * Math.sin(A[i]); },
+  INPUTS,
+);
+
 export const sigmoid = unary(
   'sigmoid',
   (out, A, n) => { for (let i = 0; i < n; i++) out[i] = 1 / (1 + Math.exp(-A[i])); },

@@ -114,7 +114,7 @@ Jacobian such as a stiff ODE solver's.
 | `add` `mul` | elementwise, and variadic: `add(a, b, c, d)` |
 | `sub` `div` `neg` | the same, strictly binary |
 | | binary ops broadcast by numpy's rules, aligned from the right: `add(matmul(X, W), b)` with `b` of `[d]`, `mul(mask, h)` with `mask` of `[n, 1]`. The result must be one operand's shape, so `[n]` against `[n, 1]` is refused rather than silently becoming `[n, n]` |
-| `exp` `log` `sqrt` `square` `pow` `tanh` `sigmoid` `lgamma` | elementwise functions |
+| `exp` `log` `sqrt` `square` `pow` `tanh` `sigmoid` `sin` `cos` `lgamma` | elementwise functions |
 | `maximum` `minimum` `relu` | elementwise clamps. At a tie the adjoint goes to the left operand; `relu'(0) = 0` |
 | `sum` `mean` `max` | reductions to a scalar, or along one axis with `{ axis, keepDims }`: `max(Z, { axis: 1, keepDims: true })` is `[n, 1]`. `max` sends its adjoint to the first winner |
 | `matmul` `dot` `transpose` `reshape` `slice` `concat` `diagPart` `trace` `addDiag` | array manipulation, at any rank where it makes sense: `matmul` multiplies over the last two axes (`[n, T, F] · [F, H]`, or block by block when both have the same leading axes); `transpose(x, perm)` permutes axes; `slice(x, [0, t, 0], [n, 1, F])` is one time step; `concat(parts, { axis })` |

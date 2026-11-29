@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   add, addDiag, diagPart, div, dot, exp, log, matmul, mean, mul, neg, pow,
-  lgamma, maximum, minimum, relu, reshape, sigmoid, sqrt, square, sub, sum, tanh, trace, transpose,
+  lgamma, maximum, minimum, relu, reshape, sigmoid, sin, cos, sqrt, square, sub, sum, tanh, trace, transpose,
   valueAndGrad, variable,
 } from '../src/index.js';
 import { fdGrad } from './_fd.js';
@@ -34,6 +34,8 @@ describe('elementwise ops', () => {
     ['sqrt', (v) => sum(sqrt(add(square(v), 0.5)))],
     ['square', (v) => sum(square(v))],
     ['tanh', (v) => sum(tanh(v))],
+    ['sin', (v) => sum(sin(v))],
+    ['cos', (v) => sum(cos(mul(v, 3)))],
     ['sigmoid', (v) => sum(sigmoid(v))],
     ['pow', (v) => sum(pow(add(square(v), 1), 1.5))],
     ['mean', (v) => mean(exp(v))],

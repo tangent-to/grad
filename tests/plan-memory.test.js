@@ -13,7 +13,7 @@ import { describe, expect, it } from 'vitest';
 import {
   add, addDiag, cholesky, compile, compileFromJSON, concat, diagPart, div, dot, exp, gather, inv, lgamma, log,
   logdetPSD, matmul, max, maximum, mean, minimum, mul, neg, pow, relu, reshape, sigmoid, slice, solveGeneral,
-  solvePSD, sqrt, square, sub, sum, tanh, trace, transpose, triangularSolve, valueAndGrad, Var,
+  solvePSD, sqrt, square, sub, sum, tanh, sin, cos, trace, transpose, triangularSolve, valueAndGrad, Var,
 } from '../src/index.js';
 
 let s = 5;
@@ -147,6 +147,8 @@ const CASES = {
   sqrt: [sqrt, { a: [3, 4] }, (p) => [pos(p.a)]],
   square: [square, { a: [3, 4] }],
   tanh: [tanh, { a: [3, 4] }],
+  sin: [sin, { a: [3, 4] }],
+  cos: [cos, { a: [3, 4] }],
   sigmoid: [sigmoid, { a: [3, 4] }],
   relu: [relu, { a: [3, 4] }],
   lgamma: [lgamma, { a: [3, 4] }, (p) => [pos(p.a)]],
